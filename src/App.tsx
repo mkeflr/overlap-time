@@ -1,9 +1,9 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { AppData, Place, Settings } from './lib/types';
 import {
   DEFAULT_HOURS,
-  DEFAULT_SETTINGS,
   DEFAULT_ICONS,
+  DEFAULT_SETTINGS,
   findSamePlace,
   load,
   mergePlaces,
@@ -12,56 +12,110 @@ import {
   PALETTE,
   save,
 } from './lib/storage';
-import { readShareFromHash, type SharePayload } from './lib/share';
-import { DAY, deviceZone, MINUTE } from './lib/time';
+import { decodeHash, encodeState, hasStateInHash, sameBoard, senderPlace } from './lib/share';
+import { currentHomeHour, floorToHomeHour } from './lib/hours';
+import { DAY, deviceZone, formatDate, formatTime } from './lib/time';
 import { CITIES } from './data/cities';
 import { HomeClock } from './components/HomeClock';
 import { PlaceCard } from './components/PlaceCard';
-import { Scrubber } from './components/Scrubber';
+import { HourStrip } from './components/HourStrip';
 import { CallFinder } from './components/CallFinder';
 import { PlaceEditor } from './components/PlaceEditor';
 import { SettingsSheet } from './components/SettingsSheet';
-import { ShareDialog } from './components/ShareDialog';
-import { ImportDialog } from './components/ImportDialog';
+import { SharedBanner, type Shared } from './components/SharedBanner';
 import { DstNotices } from './components/DstNotices';
 
-const SNAP = 15 * MINUTE;
-const MAX_JUMP = 7 * DAY;
+const MAX_AHEAD = 7 * DAY;
 
 function cityForZone(tz: string): string {
   return CITIES.find((c) => c.timeZone === tz)?.name ?? tz.split('/').pop()!.replace(/_/g, ' ');
 }
 
-function initialState(): { data: AppData; firstRun: boolean; incoming: SharePayload | null } {
-  const stored = load();
-  const incoming = readShareFromHash();
-  if (stored) return { data: stored, firstRun: false, incoming };
-  const settings: Settings = { ...DEFAULT_SETTINGS, myHours: { ...DEFAULT_HOURS } };
-  // Someone opening a shared link is probably not in Canberra: start from their device's zone.
-  if (incoming) {
-    const tz = deviceZone();
-    settings.homeZone = tz;
-    settings.homeCity = cityForZone(tz);
+/** Fresh settings for this device: Canberra by default, or the device's own zone for someone opening a link. */
+function deviceSettings(useDeviceZone: boolean): Settings {
+  const s: Settings = { ...DEFAULT_SETTINGS, myHours: { ...DEFAULT_HOURS } };
+  if (useDeviceZone) {
+    s.homeZone = deviceZone();
+    s.homeCity = cityForZone(s.homeZone);
   }
-  return { data: { version: 2, settings, places: [] }, firstRun: true, incoming };
+  return s;
 }
 
 type Editing = { place: Place; isNew: boolean } | null;
 
 export default function App() {
-  const [init] = useState(initialState);
-  const [data, setData] = useState<AppData>(init.data);
-  const [incoming, setIncoming] = useState<SharePayload | null>(init.incoming);
+  const [stored] = useState(load);
+  const [data, setData] = useState<AppData>(() => stored ?? { version: 2, settings: deviceSettings(false), places: [] });
+  const [ready, setReady] = useState(() => !hasStateInHash(location.hash));
+  const [shared, setShared] = useState<Shared | null>(null);
   const [now, setNow] = useState(() => Date.now());
   const [pinned, setPinned] = useState<number | null>(null);
   const [editing, setEditing] = useState<Editing>(null);
   const [showSettings, setShowSettings] = useState(false);
-  const [showShare, setShowShare] = useState(false);
+  const [toast, setToast] = useState<string | null>(null);
 
-  const { settings, places } = data;
+  // While previewing someone else's board, show (and edit) that instead of ours.
+  const preview = shared?.kind === 'preview' ? shared : null;
+  const board = preview ? preview.data : data;
+  const { settings, places } = board;
   const instant = pinned ?? now;
 
-  useEffect(() => save(data), [data]);
+  const setBoard = useCallback(
+    (fn: (d: AppData) => AppData) => {
+      if (preview) setShared({ ...preview, data: fn(preview.data) });
+      else setData(fn);
+    },
+    [preview],
+  );
+
+  // ----- Open a board from the URL -----
+  useEffect(() => {
+    if (ready) return;
+    decodeHash(location.hash).then((state) => {
+      if (state) {
+        const incoming: AppData = state.legacy
+          ? { ...state.data, settings: stored?.settings ?? deviceSettings(true) }
+          : state.data;
+        const pin = state.pinned !== null && state.pinned > Date.now() ? state.pinned : null;
+        if (stored && sameBoard(stored, incoming)) {
+          // Our own link (e.g. on another device or a refresh): nothing to do.
+        } else if (!stored) {
+          setData(incoming); // first visit: the shared board simply becomes this device's board
+          if (!state.legacy) setShared({ kind: 'adopted', from: state.from, sender: state.data.settings });
+        } else {
+          setShared({ kind: 'preview', from: state.from, data: incoming, sender: state.legacy ? null : state.data.settings });
+        }
+        setPinned(pin);
+      }
+      setReady(true);
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
+    if (ready) save(data);
+  }, [data, ready]);
+
+  // ----- Keep the URL in sync with what's on screen -----
+  const lastWritten = useRef(location.hash);
+  useEffect(() => {
+    // A different link pasted into an already-open tab only changes the hash (no reload): reopen properly.
+    const onHash = () => {
+      if (location.hash !== lastWritten.current) location.reload();
+    };
+    window.addEventListener('hashchange', onHash);
+    return () => window.removeEventListener('hashchange', onHash);
+  }, []);
+  useEffect(() => {
+    if (!ready) return;
+    const t = setTimeout(() => {
+      encodeState(board, pinned).then((frag) => {
+        lastWritten.current = '#' + frag;
+        if (location.hash !== lastWritten.current) history.replaceState(null, '', lastWritten.current);
+      });
+    }, 300);
+    return () => clearTimeout(t);
+  }, [board, pinned, ready]);
 
   useEffect(() => {
     const tick = () => setNow(Date.now());
@@ -73,37 +127,44 @@ export default function App() {
     };
   }, []);
 
+  // A selected hour that has arrived is just "now".
+  useEffect(() => {
+    if (pinned !== null && pinned <= currentHomeHour(now, settings.homeZone)) setPinned(null);
+  }, [now, pinned, settings.homeZone]);
+
   useEffect(() => {
     const root = document.documentElement;
     if (settings.theme === 'auto') delete root.dataset.theme;
     else root.dataset.theme = settings.theme;
   }, [settings.theme]);
 
-  const clearHash = () => history.replaceState(null, '', location.pathname + location.search);
+  useEffect(() => {
+    if (!toast) return;
+    const t = setTimeout(() => setToast(null), 3500);
+    return () => clearTimeout(t);
+  }, [toast]);
 
+  /** Select an hour: snapped to the home-clock hour, never in the past, at most a week ahead. */
   const jumpTo = useCallback(
-    (t: number) => {
-      const clamped = Math.max(now - MAX_JUMP, Math.min(now + MAX_JUMP, t));
-      const snapped = Math.round(clamped / SNAP) * SNAP;
-      setPinned(Math.abs(snapped - now) < SNAP / 2 ? null : snapped);
+    (t: number | null) => {
+      if (t === null) return setPinned(null);
+      const hour = floorToHomeHour(Math.min(t, now + MAX_AHEAD), settings.homeZone);
+      setPinned(hour <= currentHomeHour(now, settings.homeZone) ? null : hour);
     },
-    [now],
+    [now, settings.homeZone],
   );
 
-  const offsetMin = pinned === null ? 0 : Math.round((pinned - now) / MINUTE);
-
-  const setSettings = (s: Settings) => setData((d) => ({ ...d, settings: s }));
-
+  // ----- Board edits -----
   const savePlace = (p: Place, isNew: boolean) => {
-    setData((d) => {
-      if (isNew) return { ...d, places: mergePlaces(d.places, [p]) }; // same city → names join that card
-      return { ...d, places: d.places.map((x) => (x.id === p.id ? p : x)) };
-    });
+    setBoard((d) => ({
+      ...d,
+      places: isNew ? mergePlaces(d.places, [p]) : d.places.map((x) => (x.id === p.id ? p : x)),
+    }));
     setEditing(null);
   };
 
   const deletePlace = (id: string) => {
-    setData((d) => ({ ...d, places: d.places.filter((p) => p.id !== id) }));
+    setBoard((d) => ({ ...d, places: d.places.filter((p) => p.id !== id) }));
     setEditing(null);
   };
 
@@ -125,6 +186,65 @@ export default function App() {
     });
   };
 
+  // ----- Shared-board choices -----
+  const withSender = (incoming: Place[], sender: Settings | null) => {
+    const sp = sender ? senderPlace(sender) : null;
+    return sp ? mergePlaces([sp], incoming) : incoming;
+  };
+
+  const onShared = {
+    back: () => {
+      setShared(null);
+      setPinned(null);
+    },
+    add: () => {
+      if (!preview) return;
+      setData((d) => ({ ...d, places: mergePlaces(d.places, withSender(preview.data.places, preview.sender).map((p) => ({ ...p, id: newId() }))) }));
+      setShared(null);
+      setToast(`Added ${preview.from || 'their'} cities to your board`);
+    },
+    replace: () => {
+      if (!preview) return;
+      setData(preview.data);
+      setShared(null);
+    },
+    makeMine: (home: { homeCity: string; homeZone: string }, myName: string) => {
+      if (shared?.kind !== 'adopted') return;
+      const sender = shared.sender;
+      setData((d) => ({
+        ...d,
+        settings: { ...d.settings, ...home, myName, myHours: { ...DEFAULT_HOURS } },
+        places: withSender(d.places, sender),
+      }));
+      setShared(null);
+    },
+    dismiss: () => setShared(null),
+  };
+
+  // ----- Sharing: the URL already holds everything -----
+  const share = async () => {
+    const frag = await encodeState(board, pinned);
+    const url = `${location.href.split('#')[0]}#${frag}`;
+    const text = pinned
+      ? `How about ${formatDate(pinned, settings.homeZone, { month: undefined, day: undefined })} ${formatTime(pinned, settings.homeZone, settings.use24h)} my time (${settings.homeCity})?`
+      : `${settings.myName ? settings.myName + '’s' : 'My'} cities on Overlap`;
+    const touch = matchMedia('(pointer: coarse)').matches;
+    if (touch && typeof navigator.share === 'function') {
+      try {
+        await navigator.share({ title: 'Overlap', text, url });
+        return;
+      } catch (e) {
+        if ((e as Error).name === 'AbortError') return;
+      }
+    }
+    try {
+      await navigator.clipboard.writeText(pinned ? `${text}\n${url}` : url);
+      setToast('Link copied — it includes your cities and names.');
+    } catch {
+      prompt('Copy this link:', url);
+    }
+  };
+
   const exportBackup = () => {
     const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
     const a = document.createElement('a');
@@ -140,21 +260,14 @@ export default function App() {
       if (!restored) throw new Error('bad file');
       if (!confirm(`Replace your board with ${restored.places.length} cities from this backup?`)) return;
       setData(restored);
+      setShared(null);
       setShowSettings(false);
     } catch {
       alert('That file doesn’t look like an Overlap backup.');
     }
   };
 
-  const doImport = (newPlaces: Place[], home: { homeCity: string; homeZone: string }) => {
-    setData((d) => ({
-      ...d,
-      settings: { ...d.settings, ...home },
-      places: mergePlaces(d.places, newPlaces.map((p) => ({ ...p, id: newId() }))),
-    }));
-    setIncoming(null);
-    clearHash();
-  };
+  if (!ready) return null;
 
   const peopleCount = places.reduce((n, p) => n + p.people.length, 0);
 
@@ -165,11 +278,13 @@ export default function App() {
         instant={instant}
         scrubbed={pinned !== null}
         onOpenSettings={() => setShowSettings(true)}
-        onShare={() => setShowShare(true)}
+        onShare={share}
       />
 
       <main>
-        <Scrubber offsetMin={offsetMin} onChange={(m) => (m === 0 ? setPinned(null) : jumpTo(now + m * MINUTE))} />
+        <HourStrip now={now} pinned={pinned} settings={settings} places={places} onPick={jumpTo} />
+
+        {shared && <SharedBanner shared={shared} settings={settings} actions={onShared} />}
 
         <DstNotices settings={settings} places={places} now={now} />
 
@@ -205,7 +320,7 @@ export default function App() {
               </button>
             </section>
 
-            <CallFinder settings={settings} places={places} instant={instant} onJump={jumpTo} />
+            <CallFinder settings={settings} places={places} now={now} instant={instant} onJump={jumpTo} />
           </>
         )}
       </main>
@@ -217,8 +332,10 @@ export default function App() {
             {peopleCount > 0 && ` · ${peopleCount} ${peopleCount === 1 ? 'person' : 'people'}`} ·{' '}
           </>
         )}
-        Saved on this device only · <button className="link" onClick={() => setShowShare(true)}>Share your board</button>
+        {preview ? 'Previewing — not saved' : 'Saved on this device'} · <button className="link" onClick={share}>Share this board</button>
       </footer>
+
+      {toast && <div className="toast" role="status">{toast}</div>}
 
       {editing && (
         <PlaceEditor
@@ -235,26 +352,12 @@ export default function App() {
         <SettingsSheet
           settings={settings}
           onSave={(s) => {
-            setSettings(s);
+            setBoard((d) => ({ ...d, settings: s }));
             setShowSettings(false);
           }}
           onClose={() => setShowSettings(false)}
           onExport={exportBackup}
           onImportFile={importFile}
-        />
-      )}
-      {showShare && <ShareDialog settings={settings} places={places} onClose={() => setShowShare(false)} />}
-      {incoming && (
-        <ImportDialog
-          payload={incoming}
-          settings={settings}
-          existing={places}
-          isFirstRun={init.firstRun}
-          onImport={doImport}
-          onClose={() => {
-            setIncoming(null);
-            clearHash();
-          }}
         />
       )}
     </div>

@@ -168,61 +168,158 @@ main {
   gap: 18px;
 }
 
-/* ---------- Scrubber ---------- */
-.scrubber {
+/* ---------- Hour strip ---------- */
+.hour-strip {
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: var(--radius);
-  padding: 14px 18px 10px;
+  padding: 12px 14px 12px;
   margin-top: -36px;
   box-shadow: var(--shadow);
   position: relative;
 }
-.scrub-head {
+.strip-head {
   display: flex;
   align-items: center;
   gap: 10px;
-  flex-wrap: wrap;
+  padding: 0 4px;
 }
-.scrub-title {
+.strip-title {
   font-weight: 600;
 }
-.scrub-label {
-  color: var(--accent);
-  font-weight: 600;
+.strip-hint {
   margin-left: auto;
 }
-.scrubber input[type='range'] {
-  width: 100%;
-  margin: 16px 0 14px;
-  appearance: none;
-  -webkit-appearance: none;
-  height: 8px;
-  border-radius: 999px;
-  background: linear-gradient(90deg, #1c1f4a, #3f8fe0 25%, #ff8a5c 37.5%, #1c1f4a 50%, #3f8fe0 75%, #ff8a5c 87.5%, #1c1f4a);
-  outline-offset: 6px;
+.strip-arrows {
+  display: none;
 }
-.scrubber input[type='range']::-webkit-slider-thumb {
-  -webkit-appearance: none;
-  width: 30px;
-  height: 30px;
-  border-radius: 50%;
-  background: #fff;
-  border: 4px solid var(--accent);
-  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.3);
+@media (hover: hover) and (pointer: fine) {
+  .strip-arrows {
+    display: flex;
+  }
 }
-.scrubber input[type='range']::-moz-range-thumb {
-  width: 24px;
-  height: 24px;
-  border-radius: 50%;
-  background: #fff;
-  border: 4px solid var(--accent);
-}
-.scrub-ticks {
+.hour-row {
   display: flex;
+  align-items: flex-end;
+  gap: 4px;
+  overflow-x: auto;
+  scroll-snap-type: x proximity;
+  scrollbar-width: none;
+  padding: 8px 2px 2px;
+  -webkit-overflow-scrolling: touch;
+}
+.hour-row::-webkit-scrollbar {
+  display: none;
+}
+.hour {
+  flex: none;
+  min-width: 44px;
+  height: 52px;
+  border: 1px solid transparent;
+  border-radius: 12px;
+  background: var(--surface-2);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 0 6px;
+  scroll-snap-align: start;
+  font-variant-numeric: tabular-nums;
+}
+.hour:hover {
+  border-color: var(--border);
+  filter: brightness(1.08);
+}
+.hour-label {
+  font-weight: 600;
+  font-size: 0.9rem;
+  white-space: nowrap;
+}
+.hour-bar {
+  width: 26px;
+  height: 5px;
+  border-radius: 3px;
+  background: color-mix(in srgb, var(--muted) 22%, transparent);
+  overflow: hidden;
+}
+.hour-bar i {
+  display: block;
+  height: 100%;
+  background: color-mix(in srgb, var(--good) 55%, var(--muted));
+  border-radius: 3px;
+}
+.hour.all {
+  box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--good) 70%, transparent);
+}
+.hour.all .hour-bar i {
+  background: var(--good);
+}
+.hour.now .hour-bar {
+  background: transparent;
+}
+.hour.on {
+  background: var(--accent);
+  color: var(--accent-ink);
+}
+.hour.on .hour-bar {
+  background: color-mix(in srgb, var(--accent-ink) 25%, transparent);
+}
+.hour.on .hour-bar i {
+  background: var(--accent-ink);
+}
+.hour.far {
+  padding: 0 12px;
+}
+.day-mark {
+  flex: none;
+  align-self: stretch;
+  display: flex;
+  align-items: center;
+  writing-mode: vertical-rl;
+  transform: rotate(180deg);
+  font-size: 0.68rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--accent);
+  border-left: 1px solid var(--border);
+  padding: 0 2px 0 6px;
+  margin-left: 2px;
+}
+
+/* ---------- Shared-board banner & toast ---------- */
+.shared-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
   justify-content: space-between;
-  font-size: 0.72rem;
-  color: var(--muted);
+  gap: 10px;
+  background: color-mix(in srgb, var(--accent) 12%, var(--surface));
+  border: 1px solid color-mix(in srgb, var(--accent) 40%, transparent);
+  border-radius: 16px;
+  padding: 10px 14px;
+  font-size: 0.92rem;
+}
+.shared-banner .btn-row {
+  align-items: center;
+}
+.toast {
+  position: fixed;
+  left: 50%;
+  bottom: calc(20px + env(safe-area-inset-bottom));
+  transform: translateX(-50%);
+  background: var(--text);
+  color: var(--bg);
+  padding: 11px 18px;
+  border-radius: 999px;
+  font-size: 0.9rem;
+  font-weight: 500;
+  box-shadow: var(--shadow);
+  z-index: 60;
+  animation: rise 0.2s ease;
+  max-width: calc(100vw - 32px);
+  text-align: center;
 }
 
 /* ---------- Notices ---------- */
@@ -637,8 +734,19 @@ main {
   border-radius: 50%;
   font-size: 1.1rem;
 }
-.icon-btn:hover {
+.icon-btn:hover:not(:disabled) {
   background: var(--surface-2);
+}
+.icon-btn:disabled {
+  opacity: 0.3;
+  cursor: default;
+}
+.cell.past {
+  opacity: 0.35;
+  cursor: default;
+}
+.cell.past:hover {
+  filter: none;
 }
 .link {
   background: none;
@@ -1039,4 +1147,13 @@ fieldset.hours legend {
   text-align: center;
   font-size: 1.3rem !important;
   padding: 6px !important;
+}
+
+@media (max-width: 520px) {
+  .strip-hint {
+    display: none;
+  }
+  .strip-arrows {
+    margin-left: auto;
+  }
 }

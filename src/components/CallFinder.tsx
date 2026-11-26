@@ -1,11 +1,13 @@
 import { Fragment, useMemo, useState } from 'react';
 import type { Place, Settings, Status } from '../lib/types';
 import { DAY, formatDate, formatTime, MINUTE, startOfLocalDay } from '../lib/time';
+import { currentHomeHour } from '../lib/hours';
 import { findWindows, SLOT_MINUTES, SLOTS_PER_DAY, slotStatuses, STATUS_LABEL } from '../lib/overlap';
 
 interface Props {
   settings: Settings;
   places: Place[];
+  now: number;
   instant: number;
   onJump: (instant: number) => void;
 }
@@ -19,7 +21,7 @@ interface Row {
   statuses: Status[];
 }
 
-export function CallFinder({ settings, places, instant, onJump }: Props) {
+export function CallFinder({ settings, places, now, instant, onJump }: Props) {
   const [excluded, setExcluded] = useState<Set<string>>(new Set());
   const [freeOnly, setFreeOnly] = useState(false);
   const { homeZone, use24h } = settings;
@@ -45,6 +47,15 @@ export function CallFinder({ settings, places, instant, onJump }: Props) {
   }, [windows]);
 
   const slotTime = (i: number) => dayStart + i * SLOT_MINUTES * MINUTE;
+  const hourNow = currentHomeHour(now, homeZone);
+  const isPast = (i: number) => slotTime(i) < hourNow; // the past can't be planned
+  const isToday = dayStart <= startOfLocalDay(now, homeZone);
+  // Suggestions start no earlier than the current hour; windows already over are dropped.
+  const firstOpen = Math.max(0, Math.ceil((hourNow - dayStart) / (SLOT_MINUTES * MINUTE)));
+  const upcoming = windows
+    .map((w) => ({ ...w, startSlot: Math.max(w.startSlot, firstOpen) }))
+    .filter((w) => w.endSlot > w.startSlot)
+    .sort((a, b) => b.endSlot - b.startSlot - (a.endSlot - a.startSlot) || a.startSlot - b.startSlot);
   const markerPct = ((instant - dayStart) / DAY) * 100;
   const toggle = (id: string) => {
     const next = new Set(excluded);
@@ -60,7 +71,7 @@ export function CallFinder({ settings, places, instant, onJump }: Props) {
       <div className="finder-head">
         <h2>Best time to call</h2>
         <div className="day-nav">
-          <button className="icon-btn" onClick={() => onJump(instant - DAY)} aria-label="Previous day">‹</button>
+          <button className="icon-btn" onClick={() => onJump(instant - DAY)} disabled={isToday} aria-label="Previous day">‹</button>
           <span className="tnum">{formatDate(instant, homeZone)}</span>
           <button className="icon-btn" onClick={() => onJump(instant + DAY)} aria-label="Next day">›</button>
         </div>
@@ -106,7 +117,8 @@ export function CallFinder({ settings, places, instant, onJump }: Props) {
                 {r.statuses.map((s, i) => (
                   <button
                     key={i}
-                    className={'cell s-' + s}
+                    className={'cell s-' + s + (isPast(i) ? ' past' : '')}
+                    disabled={isPast(i)}
                     title={`${r.name}: ${formatTime(slotTime(i), r.timeZone, use24h)} ${formatDate(slotTime(i), r.timeZone, { month: undefined, day: undefined })} · ${STATUS_LABEL[s]}`}
                     onClick={() => onJump(slotTime(i))}
                     tabIndex={-1}
@@ -122,7 +134,8 @@ export function CallFinder({ settings, places, instant, onJump }: Props) {
             {Array.from({ length: SLOTS_PER_DAY }, (_, i) => (
               <button
                 key={i}
-                className={'cell' + (goodSet.has(i) ? ' good' : '')}
+                className={'cell' + (goodSet.has(i) ? ' good' : '') + (isPast(i) ? ' past' : '')}
+                disabled={isPast(i)}
                 onClick={() => onJump(slotTime(i))}
                 tabIndex={-1}
                 aria-hidden
@@ -141,13 +154,13 @@ export function CallFinder({ settings, places, instant, onJump }: Props) {
       </div>
 
       <div className="windows">
-        {windows.length === 0 ? (
+        {upcoming.length === 0 ? (
           <p className="muted">
-            No time {formatDate(instant, homeZone)} when everyone’s {freeOnly ? 'free' : 'awake'}. Try leaving someone out
+            No time {windows.length > 0 ? 'left ' : ''}{formatDate(instant, homeZone)} when everyone’s {freeOnly ? 'free' : 'awake'}. Try leaving someone out
             {freeOnly ? ', allowing work hours,' : ''} or checking the weekend.
           </p>
         ) : (
-          windows.slice(0, 3).map((w) => {
+          upcoming.slice(0, 3).map((w) => {
             const start = slotTime(w.startSlot);
             const end = slotTime(w.endSlot);
             const mins = (w.endSlot - w.startSlot) * SLOT_MINUTES;
@@ -171,7 +184,7 @@ export function CallFinder({ settings, places, instant, onJump }: Props) {
           })
         )}
       </div>
-      {windows.length > 0 && <p className="hint muted">Tap a time to see it on everyone’s clocks.</p>}
+      {upcoming.length > 0 && <p className="hint muted">Tap a time to see it on everyone’s clocks.</p>}
     </section>
   );
 }

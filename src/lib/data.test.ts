@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { DEFAULT_HOURS, mergePlaces, normalizeData, peopleToPlaces, sanitizePlace } from './storage';
-import { buildPayload, decodeShare, encodeShare } from './share';
+import { decodeHash, decodeShare, encodeShare, encodeState, sameBoard } from './share';
 import { searchCities, setWorldCities } from './citySearch';
 import type { Place } from './types';
 
@@ -59,34 +59,55 @@ describe('mergePlaces', () => {
   });
 });
 
-describe('share links', () => {
-  const settings = { myName: 'Alex', homeCity: 'Canberra', homeZone: 'Australia/Sydney', myHours: DEFAULT_HOURS, use24h: false, theme: 'auto' as const };
+describe('URL state (v3) and old share links', () => {
+  const settings = { myName: 'Alex', homeCity: 'Canberra', homeZone: 'Australia/Sydney', myHours: DEFAULT_HOURS, use24h: true, theme: 'dark' as const };
+  const data = {
+    version: 2 as const,
+    settings,
+    places: [place('Zürich', 'Europe/Zurich', ['Zoë 👵', 'Lukas'], { label: 'Family', emoji: '🇨🇭' }), place('London', 'Europe/London', ['Mum'])],
+  };
+  const pinned = Date.parse('2026-11-27T08:00:00Z');
 
-  it('round-trips cities with names, including non-ASCII', () => {
-    const payload = buildPayload(settings, [place('Zürich', 'Europe/Zurich', ['Zoë 👵', 'Lukas'], { label: 'Family' })]);
-    expect(payload.places.map((p) => p.city)).toEqual(['Canberra', 'Zürich']);
-    const back = decodeShare(encodeShare(payload))!;
-    expect(back.from).toBe('Alex');
-    expect(back.places[0].people).toEqual(['Alex']);
-    expect(back.places[1]).toMatchObject({ city: 'Zürich', label: 'Family', people: ['Zoë 👵', 'Lukas'] });
+  for (const compress of [true, false]) {
+    it(`round-trips settings, cities and the selected hour (${compress ? 'compressed' : 'plain'})`, async () => {
+      const frag = await encodeState(data, pinned, { compress });
+      expect(frag.startsWith(compress ? 'b=' : 'u=')).toBe(true);
+      const back = (await decodeHash('#' + frag))!;
+      expect(back.pinned).toBe(pinned);
+      expect(back.from).toBe('Alex');
+      expect(back.data.settings).toMatchObject({ homeZone: 'Australia/Sydney', use24h: true, theme: 'dark' });
+      expect(sameBoard(back.data, data)).toBe(true);
+      expect(back.data.places[0]).toMatchObject({ city: 'Zürich', label: 'Family', emoji: '🇨🇭', people: ['Zoë 👵', 'Lukas'] });
+    });
+  }
+
+  it('compresses a 30-city board to a shareable length', async () => {
+    const big = { ...data, places: Array.from({ length: 30 }, (_, i) => place(`City ${i}`, 'Europe/London', ['Ann', 'Bob', 'Cat'])) };
+    expect((await encodeState(big, null)).length).toBeLessThan(1200);
   });
 
-  it('puts the sharer on an existing card for their own city', () => {
-    const payload = buildPayload(settings, [place('Canberra', 'Australia/Sydney', ['Jo'])]);
-    expect(payload.places).toHaveLength(1);
-    expect(payload.places[0].people).toEqual(['Alex', 'Jo']);
+  it('has no selected hour when none is pinned', async () => {
+    expect((await decodeHash('#' + (await encodeState(data, null))))!.pinned).toBeNull();
   });
 
-  it('still opens old Close By (v1) links, grouping people into cities', () => {
+  it('still opens old Close By (v1) links, grouping people into cities', async () => {
     const H = ['07:00', '22:30', 1, '09:00', '17:00'];
     const v1 = { f: 'Mike', p: [['Mum', '👵', '#f06292', 'Dublin', 'Europe/Dublin', ...H], ['Dad', '👴', '#7986cb', 'Dublin', 'Europe/Dublin', ...H]] };
-    const token = Buffer.from(JSON.stringify(v1)).toString('base64url');
-    const back = decodeShare(token)!;
-    expect(back.places).toHaveLength(1);
-    expect(back.places[0]).toMatchObject({ city: 'Dublin', people: ['Mum', 'Dad'] });
+    const back = (await decodeHash('#share=' + Buffer.from(JSON.stringify(v1)).toString('base64url')))!;
+    expect(back.legacy).toBe(true);
+    expect(back.data.places).toHaveLength(1);
+    expect(back.data.places[0]).toMatchObject({ city: 'Dublin', people: ['Mum', 'Dad'] });
   });
 
-  it('rejects garbage', () => {
+  it('still opens v2 share links', async () => {
+    const tok = encodeShare({ from: 'Alex', places: data.places });
+    expect((await decodeHash('#share=' + tok))!.data.places.map((p) => p.city)).toEqual(['Zürich', 'London']);
+  });
+
+  it('ignores garbage', async () => {
+    expect(await decodeHash('#b=!!!')).toBeNull();
+    expect(await decodeHash('#b=AAAA')).toBeNull();
+    expect(await decodeHash('#nothing')).toBeNull();
     expect(decodeShare('!!!')).toBeNull();
   });
 });
